@@ -6,6 +6,11 @@ import AdmZip from "adm-zip";
 import archiver from "archiver";
 import sharp from "sharp";
 
+// Some publisher "HD" scans have single pages above sharp's default 268 MP
+// input limit (e.g. 15410x23697). Allow up to 1 gigapixel so they convert
+// instead of failing the whole book, while still rejecting absurd inputs.
+const MAX_INPUT_PIXELS = 1_000_000_000;
+
 const TARGET_WIDTH = 1986;
 const TARGET_HEIGHT = 2648;
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".tif", ".tiff"]);
@@ -101,7 +106,7 @@ export async function createGuidedEpubBundle(
     chapters.push({ title: metadata.title, firstPage: pages.length + 1 });
 
     for (const [sourceIndex, image] of images.entries()) {
-      const source = sharp(image.getData(), { animated: false }).rotate().flatten({ background: "#000000" });
+      const source = sharp(image.getData(), { animated: false, limitInputPixels: MAX_INPUT_PIXELS }).rotate().flatten({ background: "#000000" });
       const info = await source.metadata();
       const sourceWidth = info.width ?? 0;
       const sourceHeight = info.height ?? 0;

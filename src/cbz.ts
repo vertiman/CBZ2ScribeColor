@@ -6,6 +6,11 @@ import type { TaskRunner } from "./concurrency.js";
 import { encodeJpegli } from "./jpegli.js";
 import { createComicKpf, type KpfPage, type KpfPanel, type KpfTocEntry } from "./kindle-kpf.js";
 
+// Some publisher "HD" scans have single pages above sharp's default 268 MP
+// input limit (e.g. 15410x23697). Allow up to 1 gigapixel so they convert
+// instead of failing the whole book, while still rejecting absurd inputs.
+const MAX_INPUT_PIXELS = 1_000_000_000;
+
 export const SCRIBE_COLORSOFT_WIDTH = 1986;
 export const SCRIBE_COLORSOFT_HEIGHT = 2648;
 
@@ -226,7 +231,7 @@ async function inspectCbz(inputPath: string, options: CbzOptions): Promise<Inspe
   const sourcePages: SourcePage[] = [];
 
   for (const [zeroIndex, entry] of imageEntries.entries()) {
-    const imageMetadata = await sharp(entry.getData(), { animated: false }).metadata();
+    const imageMetadata = await sharp(entry.getData(), { animated: false, limitInputPixels: MAX_INPUT_PIXELS }).metadata();
     let width = imageMetadata.width ?? 0;
     let height = imageMetadata.height ?? 0;
     if ([5, 6, 7, 8].includes(imageMetadata.orientation ?? 1)) [width, height] = [height, width];
@@ -294,7 +299,7 @@ async function prepareSourcePage(
   if (!source) throw new Error(`Missing source page at index ${sourceIndex}`);
   const entry = inspection.imageEntries[sourceIndex];
   if (!entry) throw new Error(`Missing source image ${source.sourceName}`);
-  const pipeline = sharp(entry.getData(), { animated: false }).rotate().flatten({ background: PAGE_BACKGROUND });
+  const pipeline = sharp(entry.getData(), { animated: false, limitInputPixels: MAX_INPUT_PIXELS }).rotate().flatten({ background: PAGE_BACKGROUND });
   const sourcePanels = inspection.sidecarPanels?.[sourceIndex];
 
   if (!source.doublePage) {

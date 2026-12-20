@@ -105,6 +105,9 @@ async function run(inputPath: string, options: CliOptions): Promise<void> {
     wideRatio,
     jpegEncoder,
     pageTaskRunner,
+    // Authoring copies of every page are only useful when the KPF is kept for
+    // Kindle Create; leaving them out halves the KPF size for KFX output.
+    includeAuthoringSources: options.keepKpf,
     ...(cjpegli ? { cjpegliPath: cjpegli } : {}),
   };
 

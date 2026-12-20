@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import AdmZip from "adm-zip";
+import { createWriteStream } from "node:fs";
+import archiver from "archiver";
 
 // The KPF container and Ion fragment layout are based on format research and
 // the MIT-licensed generator in HankunYu/kindle-comic-workaround-5.19.x.
@@ -425,14 +426,15 @@ export async function createComicKpf(outputPath: string, pages: KpfPage[], metad
     database.close();
 
     const kdfData = addFingerprints(await readFile(databasePath));
-    const zip = new AdmZip();
+    // Entries are collected and streamed to disk at the end. Building the whole
+    // archive as one in-memory buffer (as AdmZip.writeZip does) fails once a long
+    // book's KPF passes Node's 2 GiB single-write limit (issue #3).
+    const entries: Array<{ name: string; data: Buffer }> = [];
     const hashes: Record<string, string> = {};
     const add = (name: string, data: Buffer) => {
-      const entry = zip.addFile(name, data);
-      // KPF resources are already compressed JPEGs or compact binary metadata.
-      // Storing them avoids a long, single-threaded and effectively fruitless
-      // second compression pass in AdmZip.
-      entry.header.method = 0;
+      // KPF resources are already compressed JPEGs or compact binary metadata,
+      // so they are stored without a second compression pass.
+      entries.push({ name, data });
       hashes[name] = md5(data);
     };
     add("resources/book.kdf", kdfData);
@@ -446,7 +448,7 @@ export async function createComicKpf(outputPath: string, pages: KpfPage[], metad
     }
     const now = new Date().toUTCString();
     add("action.log", Buffer.from(`[${now}][INFO] [Action] EE NewBook\n[${now}][INFO] [Action] EE ZoomPage\n[${now}][INFO] [Action] E SaveBook - SaveforExport\n`));
-    zip.addFile("book.kcb", Buffer.from(JSON.stringify({
+    entries.push({ name: "book.kcb", data: Buffer.from(JSON.stringify({
       book_state: {
         book_fl_type: 1,
         book_input_type: 4,
@@ -468,8 +470,8 @@ export async function createComicKpf(outputPath: string, pages: KpfPage[], metad
         title: metadata.title,
         author: metadata.creators.join(", "),
       },
-    }, null, 3)));
-    await writeZip(zip, outputPath);
+    }, null, 3)) });
+    await writeZip(entries, outputPath);
   } finally {
     await rm(workDirectory, { recursive: true, force: true });
   }
@@ -808,6 +810,21 @@ function md5(data: Buffer): string {
   return createHash("md5").update(data).digest("hex");
 }
 
-function writeZip(zip: AdmZip, outputPath: string): Promise<void> {
-  return new Promise((resolve, reject) => zip.writeZip(outputPath, (error) => error ? reject(error) : resolve()));
+async function writeZip(entries: Array<{ name: string; data: Buffer }>, outputPath: string): Promise<void> {
+  const total = entries.reduce((sum, entry) => sum + entry.data.length, 0);
+  await new Promise<void>((resolve, reject) => {
+    const output = createWriteStream(outputPath);
+    // ZIP64 is only needed once offsets pass 4 GiB; archiver switches per entry,
+    // and forcing it up front for very large books keeps the central directory consistent.
+    const archive = archiver("zip", { store: true, forceZip64: total >= 0xFFFFFFFF - 64 * 1024 * 1024 });
+    output.on("close", () => resolve());
+    output.on("error", reject);
+    archive.on("error", reject);
+    archive.on("warning", reject);
+    archive.pipe(output);
+    for (const entry of entries) archive.append(entry.data, { name: entry.name, store: true, date: ZIP_DATE });
+    void archive.finalize();
+  });
 }
+
+const ZIP_DATE = new Date("2024-01-01T00:00:00Z");
